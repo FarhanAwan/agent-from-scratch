@@ -35,6 +35,7 @@ python day07/week1_recap.py      # the whole of Week 1 in one file
 | 7 | `day07/` | Week 1 review: allow-list, loop, tokens, LM head, attention, prefix cache | `python day07/week1_recap.py` |
 | 8 | `day08/` | Test-time compute: direct vs think-first answers; tokens, latency, accuracy | `python day08/think_vs_direct.py` |
 | 9 | `day09/` | Search against verifiers: N samples, majority vote, best-of-N with rule-based checks | `python day09/self_consistency.py` |
+| 10 | `day10/` | Regular vs reasoning model report (quality, cost, latency); R1-style rewards and GRPO | `python day10/reasoning_report.py` |
 
 ## Week 1 summary (Days 1–7, book chapters 1–2)
 
@@ -468,3 +469,82 @@ LLM_PROVIDER=ollama python day09/self_consistency.py --trials 5 --n 9
 Real providers sample at their default temperature (above zero), so the N answers differ.
 One small real local run (Gemma 4 on CPU, N = 3, 1 trial) is in `day09/results-ollama.md`; the
 Claude path was not run.
+
+### Day 10: How models learn to reason, and when to pay for it (regular vs reasoning report)
+
+The second family of test-time compute is **modifying the proposal distribution**: instead of
+sampling many answers and checking them (Day 9), the model is trained so that tokens which
+start reasoning become more likely than tokens which jump to an answer. Two ways to train it:
+**supervised fine-tuning** on (question, reasoning trace, answer) examples, where the model
+imitates the traces (Flan-PaLM mixed in Chain-of-Thought data; s1 needed only 1,000
+examples with separate think and answer tokens), and **reinforcement learning**, where the
+model discovers its own reasoning because only the result is rewarded. DeepSeek-R1-Zero went
+straight from a base model to RL with two rule-based rewards (correct answer, correct
+`<think>` / `<answer>` format) and GRPO; longer reasoning emerged by itself, but the traces
+mixed languages and were hard to read (the "cold start" problem). DeepSeek-R1 fixed that in
+five steps: a small cold-start SFT (~5,000 long Chain-of-Thought samples), reasoning RL with
+an extra language-consistency reward, rejection sampling to build 800,000 reasoning and
+non-reasoning samples, SFT of the base model on them, and a final RL round with helpfulness
+and harmlessness rewards. Today such models are used **natively**: the chat template has a
+token that switches thinking on or off (Gemma 4 `<|think|>`, Qwen3 `/think` and `/no_think`),
+so a "reasoning model" is often the same model with thinking switched on and an effort level.
+Outside the book: DeepSeek also fine-tuned small open models on the same R1-generated data
+("distillation"), which is how reasoning reaches models small enough to run on-premises.
+
+What I built (`day10/`, runs offline):
+- `reasoning_report.py`: the Day 8 / Day 9 bank questions through five setups (regular model
+  answering directly, regular + CoT prompt, regular + CoT best-of-5 with the Day 9 outcome
+  check, reasoning model at effort low, reasoning model at effort high). It counts thinking
+  tokens as output tokens, prices every call as one model, reports accuracy, tokens, average
+  and p95 latency, cost per 1,000 questions and per 1,000 correct answers, and writes
+  `results.md`. A `ReasoningLLM` subclass of the Day 3 wrapper adds the thinking switch and
+  effort for Ollama and Claude. Offline it uses a seeded, scripted fake model.
+- `r1_rewards.py`: R1-Zero's rule-based rewards (format + accuracy) on a group of four
+  outputs, GRPO advantages, then R1's language-consistency reward and a rejection-sampling
+  filter. No model; the numbers match the page's flow explorer.
+
+| Setup (fake model, 100 trials x 3 questions) | Book family | Accuracy | Output tokens / question | Latency avg (s, simulated) | Cost / 1,000 questions* | Cost / 1,000 correct answers* |
+|---|---|---|---|---|---|---|
+| Regular model, answer directly | none (System 1) | 29% | 3 | 0.27 | $0.19 | $0.67 |
+| Regular model + CoT prompt | prompting (Day 8) | 44% | 26 | 1.30 | $0.46 | $1.05 |
+| Regular + CoT, best-of-5, rule check | search against verifiers (Day 9) | 86% | 128 | 1.44 (parallel) | $2.31 | $2.68 |
+| Reasoning model, effort low | trained to reason (Day 10) | 76% | 30 | 1.49 | $0.46 | $0.61 |
+| Reasoning model, effort high | trained to reason (Day 10) | 92% | 90 | 4.20 | $1.06 | $1.16 |
+
+*priced as `claude-sonnet-5-5`; tokens estimated, latency simulated, and the answer
+probabilities are invented to show the shape of the trade-off (real reasoning models write
+hundreds to thousands of thinking tokens, so the real latency gaps are larger). Effort high
+bought +63 points of accuracy over the direct answer for 31x the output tokens, 15.4x the
+latency and 5.5x the cost; effort low kept 76% at 43% of the cost of effort high. Best-of-5
+came close (86%) and was faster with parallel calls, but only because these answers can be
+checked in code.
+
+```
+r1_rewards.py, Q1 (right answer 500):
+  R1-Zero group rewards [1, 1, 2, 0] -> GRPO advantages [+0.00, +0.00, +1.41, -1.41]
+  R1 step 2 with the language reward: [2.71, 3.00, 2.00, 2.00] -> [+0.65, +1.30, -0.97, -0.97]
+  rejection sampling keeps 1 of 4 (right, well formatted, one language)
+```
+
+Lessons for the agent: the model choice is per route, not per project. Lookups and FAQs stay
+on a regular model (or thinking off); multi-step routes get thinking with an effort level
+chosen from a measured report like this one; where a deterministic check exists, sampling
+plus the check is a competitive alternative. For a bank that cannot send data out, a distilled
+open reasoning model can run on-premises. Fine-tuning comes last: prompts, effort settings,
+tools and verifiers are cheaper to change, and RL on one's own data needs a verifiable reward
+and an evaluation set first. Design decision: ADR-008 in [docs/architecture.md](docs/architecture.md).
+
+```bash
+python day10/r1_rewards.py
+python day10/reasoning_report.py                                  # fake model, 100 trials
+LLM_PROVIDER=ollama python day10/reasoning_report.py              # thinking off vs on, same model
+LLM_PROVIDER=ollama REASONING_MODEL=deepseek-r1:7b python day10/reasoning_report.py
+LLM_PROVIDER=claude python day10/reasoning_report.py --trials 3   # needs `pip install anthropic` + API key
+```
+
+(PowerShell: `$env:LLM_PROVIDER = "ollama"` first, then `python day10/reasoning_report.py`.)
+For Claude the regular setups send `thinking: {"type": "between_tools"}` at effort low and the
+reasoning setups send adaptive thinking at effort low or high; on current Claude models
+thinking is on unless you switch it off. Check the Ollama model tag and its thinking support on
+the Ollama library page. One small real local run (Gemma 4 on CPU, 1 trial x 3 questions) is in
+`day10/results-ollama.md`; the Claude path was not run.

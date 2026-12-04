@@ -216,3 +216,45 @@ An LLM judge is used only where no deterministic check exists, and it is evaluat
 gives wrong answers a stamp of approval: test each verifier on known good and bad answers.
 Log all N candidates, their scores and the pick. Ch 7 (evaluation) and P2 (text-to-SQL) reuse
 the execute-and-check verifier.
+
+## ADR-008 (Day 10): Choose regular vs reasoning model per route from a measured report; fine-tune last
+
+**Context.** Day 10 covered the second family of test-time compute: models trained (SFT, RL,
+the DeepSeek-R1 pipeline) to write their own reasoning, switched on through the chat template
+(a thinking token, or an API setting with an effort level). `day10/reasoning_report.py` ran the
+same bank questions through a regular model, a CoT prompt, best-of-5 with a rule check, and a
+reasoning model at effort low and high. In the scripted offline run the reasoning model at high
+effort reached 92% against 29% for a direct answer, at 31x the output tokens, 15.4x the latency
+and 5.5x the cost; effort low reached 76% at 43% of the cost of effort high; best-of-5 with a
+check reached 86% with parallel calls. Real models must be measured; real thinking is longer.
+
+**Options.**
+1. One model and one setting for every route (simple; either slow and costly everywhere or
+   weak on multi-step questions).
+2. A reasoning model at high effort everywhere (best quality; latency and bill on every request).
+3. Per-route model, thinking switch and effort, chosen from a report on masked real questions;
+   fine-tuning only when prompts, effort, tools and verifiers have stopped improving.
+4. Fine-tune our own reasoning model on bank data now (SFT on traces, or RL with a verifiable reward).
+
+**Decision.** Option 3. The agent config holds, per route, `model`, `think` (on / off) and
+`effort`, plus the report that justified it (accuracy, p95 latency, cost per 1,000 correct
+answers). Defaults: FAQs and lookups with thinking off; multi-step routes (eligibility,
+projections, complex SQL) with thinking on at the lowest effort that meets the accuracy bar;
+routes with a deterministic check may use best-of-N instead (ADR-007). Money arithmetic stays
+in tools (ADR-006). Where data may not leave the bank, the reasoning setup is an open,
+distilled reasoning model served on-premises, measured with the same report. Fine-tuning
+(option 4) is reconsidered only with an evaluation set, a verifiable reward and evidence that
+the cheaper levers have plateaued.
+
+**Trade-offs.**
+- Plus: reasoning is paid for only where it changes the answer; a model or effort change is a
+  config change with a before / after report; no training pipeline to run or audit.
+- Minus: more configurations to maintain and re-measure when a model version changes; a
+  misrouted hard question gets a fast wrong answer; small on-prem models trail the best API
+  models on hard questions.
+
+**Risks and next steps.** Thinking text can contain customer data and wrong intermediate steps:
+it follows the same logging and retention rules as answers and is never shown to customers as
+the explanation of record. Effort settings and thinking behaviour differ by provider and model
+version, so the report is re-run on every upgrade. Week 3 (P2, text-to-SQL) applies this per
+route with a real evaluation set.
