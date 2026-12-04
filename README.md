@@ -33,6 +33,7 @@ python day07/week1_recap.py      # the whole of Week 1 in one file
 | 5 | `day05/` | Scaled dot-product attention and a full forward pass by hand | `python day05/tiny_forward.py` |
 | 6 | `day06/` | Streaming, time to first token, KV-cache counts and memory | `python day06/ttft.py` |
 | 7 | `day07/` | Week 1 review: allow-list, loop, tokens, LM head, attention, prefix cache | `python day07/week1_recap.py` |
+| 8 | `day08/` | Test-time compute: direct vs think-first answers; tokens, latency, accuracy | `python day08/think_vs_direct.py` |
 
 ## Week 1 summary (Days 1–7, book chapters 1–2)
 
@@ -345,3 +346,57 @@ sooner, because the first 40 tokens are an unchanged prefix the server can reuse
 ```bash
 python day07/week1_recap.py
 ```
+
+### Day 8: Thinking costs tokens (direct vs think-first)
+
+Book chapter 3 starts with a shift in where compute is spent. **Train-time compute** is what
+goes into the model before deployment: parameters, training tokens and FLOPs, in pre-training
+and post-training. Scaling laws for it are power laws with diminishing returns (a straight
+line on a log-log plot, a flattening curve on normal axes), and by 2024 the gains had slowed.
+**Test-time compute** is spent per request at inference: a reasoning model writes
+intermediate "thinking" tokens before the answer, and since every output token is one
+forward pass, it spends more compute on that question. Only useful tokens help; padding does
+not. The book groups the methods into two families: search against verifiers (sample many
+answers, let a verifier pick) and modifying the proposal distribution (prompt or train the
+model to write better steps). A "think step by step" prompt is the cheapest form of the second.
+
+What I built (`day08/`, runs offline):
+- `think_vs_direct.py`: three bank word problems, each with a correct answer and a tempting
+  wrong one, asked with a "reply with only the number" prompt and with a "think step by step,
+  check, then answer" prompt. It records output tokens, latency and correctness, prices every
+  call as one model so runs are comparable, and writes `results.md`. The fake model is
+  scripted to behave like a typical non-reasoning model, so its numbers show the effect but
+  are not a measurement.
+- `scaling_toy.py`: a power law with diminishing returns, the bill of thinking for one
+  question, and a router that sends only hard questions to the thinking path.
+
+| Mode (fake model, scripted) | Accuracy | Avg output tokens | Avg latency (s, simulated) | Cost per 1,000 questions* |
+|---|---|---|---|---|
+| direct | 1/3 | 3 | 0.28 | $0.19 |
+| think | 3/3 | 41 | 1.99 | $0.62 |
+
+*priced as `claude-sonnet-5-5`. Thinking used 13.7x the output tokens, 7.2x the latency and
+3.2x the cost for two more correct answers; the direct prompt fell for the trap twice
+("1,000" instead of 500, "101,000" instead of 99,000). In `scaling_toy.py`, with 80% easy and
+20% hard questions and illustrative accuracies, a router keeps 95.6% accuracy (always-think:
+96.4%) at $271 instead of $610 per million questions.
+
+Lessons for the agent: thinking is paid per request in output tokens, latency (the first
+visible token waits for the thinking) and money, so use it where questions have real steps,
+cap the budget, and decide with measurements on your own questions. Money arithmetic in a
+bank should be done by a deterministic tool, with the model planning and explaining.
+Design decision: ADR-006 in [docs/architecture.md](docs/architecture.md).
+
+```bash
+python day08/scaling_toy.py
+python day08/think_vs_direct.py                               # scripted fake model, offline
+LLM_PROVIDER=ollama python day08/think_vs_direct.py --runs 3  # real model; answers vary per run
+LLM_PROVIDER=ollama python day08/think_vs_direct.py --native  # adds the model's own thinking mode
+LLM_PROVIDER=claude python day08/think_vs_direct.py           # needs `pip install anthropic` + API key
+```
+
+(PowerShell: `$env:LLM_PROVIDER = "ollama"` first, then `python day08/think_vs_direct.py`.)
+Modern models often solve these three directly; add harder multi-step questions to
+`QUESTIONS` if both modes score 3/3. One real local run (Gemma 4 on CPU, 3 questions, 1 run) is in
+`day08/results-ollama.md`: think 3/3 vs direct 2/3 at ~60x the output tokens and ~10x the latency.
+The Claude path was not run.

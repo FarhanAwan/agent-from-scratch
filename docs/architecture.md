@@ -147,3 +147,36 @@ pieces and fills `last_usage`; `day06/ttft.py` shows how to time a call. The age
 account data and stream long explanations. On self-hosted models the KV-cache uses GPU memory
 per conversation, so long contexts limit how many users one GPU can serve; measure this
 before sizing hardware (efficient attention variants are in the deep-dive backlog).
+
+## ADR-006 (Day 8): Spend thinking (test-time compute) only where it pays, with a budget
+
+**Context.** Day 8 compared the same questions asked directly and with a "think step by step,
+check, then answer" prompt. Thinking adds output tokens, and every output token is a forward
+pass, so it raises latency (the first visible token waits for the thinking) and cost on every
+request, unlike training cost, which is paid once. In the offline experiment
+(`day08/think_vs_direct.py`, scripted fake model) thinking turned 1/3 correct answers into 3/3
+at 13.7x the output tokens, 7.2x the latency and 3.2x the cost. Real models must be measured.
+
+**Options.**
+1. Always answer directly (cheapest, fastest, fails on multi-step questions).
+2. Always think, or always use a reasoning model (most accurate, slowest and most expensive).
+3. Route by difficulty: direct for lookups and FAQs, a thinking path with a capped budget for
+   multi-step questions, and deterministic tools for arithmetic.
+
+**Decision.** Option 3. The agent keeps `think=False` by default (Day 3 wrapper). A request
+goes to the thinking path only when it needs several steps (planning, eligibility,
+projections, complex SQL); that path sets a maximum number of output tokens and a timeout.
+Money calculations are done in code or SQL, never trusted to the model's own arithmetic; the
+model plans the steps and explains the result. The router's rules are checked against an
+evaluation set of real (masked) questions, reporting accuracy, p95 latency and cost per 1,000.
+
+**Trade-offs.**
+- Plus: near-thinking accuracy at a fraction of the cost (illustrative: 95.6% vs 96.4% at 44%
+  of the bill in `day08/scaling_toy.py`); fast answers stay fast.
+- Minus: two paths and a router to maintain; a hard question sent down the direct path gets a
+  confident wrong answer; budgets need tuning per model.
+
+**Risks and next steps.** Misrouting is the main risk: log the route per request and review
+wrong answers by route. Thinking text can contain customer data, so it follows the same
+logging and retention rules as the answer. Day 9 adds a verifier (self-consistency, best-of-N),
+which can replace or back up the thinking path for questions with a checkable answer.
