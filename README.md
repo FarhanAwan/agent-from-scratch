@@ -38,6 +38,62 @@ python day07/week1_recap.py      # the whole of Week 1 in one file
 | 10 | `day10/` | Regular vs reasoning model report (quality, cost, latency); R1-style rewards and GRPO | `python day10/reasoning_report.py` |
 | 11 | `day11/` | Short-term memory: full history vs trimming vs running summary; PII masking, one memory per session | `python day11/memory_demo.py` |
 
+## Project layout
+
+```
+agent-from-scratch/
+├── day01/tool_call.py          tool registry, allow-list guardrail, history
+├── day02/agent.py              Agent class: slots, bounded loop (max_steps), trace
+├── day03/llm.py                LLM wrapper: Response with tokens and cost; fake / ollama / claude
+├── day03/trajectory.py         Step and Trajectory (the agent's journal)
+├── day03/agent.py              Day 2 agent on the real wrapper, prompt-driven tool calling
+├── day04/toy_training.py       next-token loss, SFT mask, RLHF update, GRPO advantages
+├── day04/base_vs_instruct.py   same prompts on a base and an instruct model -> day04/results.md
+├── day05/attention_pure.py     attention on 3 tokens with plain loops
+├── day05/attention_numpy.py    the same in matrix form (--no-scale, --no-mask)
+├── day05/tiny_forward.py       embeddings -> attention -> FFN -> LM head -> temperature
+├── day06/kv_cache_demo.py      no cache vs KV-cache: identical output, work counted, memory priced
+├── day06/stream_llm.py         StreamingLLM.stream(): Ollama SSE, Claude SDK, fake server
+├── day06/ttft.py               TTFT / total time / cached tokens for 3 runs -> day06/results.md
+├── day07/week1_recap.py        Week 1 in one file (review day)
+├── day08/think_vs_direct.py    direct vs think-first on 3 bank word problems -> day08/results.md
+├── day08/scaling_toy.py        power law with diminishing returns, the bill of thinking, a router
+├── day09/self_consistency.py   N samples per question: single vs vote vs process-weighted vs best-of-N -> day09/results.md
+├── day09/vote_vs_verifier.py   5 fixed samples, 3 ways to pick one (no model)
+├── day10/reasoning_report.py   regular vs reasoning model (+ CoT, best-of-5): quality, latency, cost -> day10/results.md
+├── day10/r1_rewards.py         R1-Zero rule-based rewards, GRPO advantages, language reward, rejection sampling
+├── day11/memory.py             Memory, TrimmingMemory, SummarizationMemory, MemoryAgent, SessionStore, redact()
+├── day11/memory_demo.py        one bank chat through five memory set-ups + 30-turn scale test -> day11/results.md
+├── day11/memory_mini.py        full vs trim vs summary in one 46-line file (no model)
+└── docs/
+    ├── architecture.md         ADR-001 to ADR-009
+    └── linkedin-week1.md       Week 1 post draft
+```
+
+## Optional: real models
+
+| Variable | Used by | Values |
+|---|---|---|
+| `LLM_PROVIDER` | day03, day04, day06, day08, day09, day10, day11 | `ollama` (default), `claude` or `fake`; if the chosen provider is not reachable, the scripts fall back to the fake model and say so |
+| `LLM_MODEL` | day03, day06, day08, day09, day10, day11 | model name; defaults are set in `day03/llm.py` |
+| `REASONING_MODEL` | day10 | optional second model for the reasoning setups (for example a distilled R1 model in Ollama); default: `LLM_MODEL` with thinking switched on |
+| `ANTHROPIC_API_KEY` | `LLM_PROVIDER=claude` | your key; also `pip install anthropic` |
+| `BASE_MODEL`, `INSTRUCT_MODEL` | day04 | Ollama tags; check the base ("-text") tag on the Ollama library page |
+
+The commands in this README use bash syntax (`LLM_PROVIDER=ollama python ...`). In Windows
+PowerShell set the variable first: `$env:LLM_PROVIDER = "ollama"; python day06/ttft.py`.
+
+### Troubleshooting (found while testing on a laptop, 2026-11-20)
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `HTTP Error 404: Not Found` from Ollama | the default tag (`gemma4:e4b`) is not pulled | fixed in `day03/llm.py`: `make_llm()` now lists the pulled models, says which one it uses and picks the first chat model; or set `LLM_MODEL` (see `ollama list`) |
+| Every answer takes 7–100 s and the machine freezes | the model runs 100% on CPU (`ollama ps`); `llama-server` held ~3.5 GB RAM | use a smaller model, another machine or a GPU; `ollama stop <model>` frees the RAM at once |
+| Roman Urdu question, answer in Urdu script | the model mirrors the language, not the script | the Day 3 system prompt now says "Roman Urdu stays in Latin letters" |
+| `results.md` changed after a real-model run | the scripts rewrite their report | real-model reports are kept as `dayNN/results-ollama.md`; `results.md` holds the reproducible fake run |
+| Day 6 "Cached" column is 0 although the second long prompt was fast | Ollama's OpenAI-compatible endpoint does not report cached tokens | read the cache hit from TTFT (123 s first time, 3.1 s with the same prefix) |
+| Day 4 base rows say "simulated" | the base (`-text`) tag is not pulled | pull a real base model tag and set `BASE_MODEL` |
+
 ## Week 1 summary (Days 1–7, book chapters 1–2)
 
 What I learned:
