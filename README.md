@@ -14,7 +14,7 @@ Study companion: "An Illustrated Guide to AI Agents" by Maarten Grootendorst and
 
 ## Quick start
 
-Requirements: Python 3.10 or newer. No packages are required.
+Requirements: Python 3.10 or newer. No packages are required; NumPy is optional (day05 falls back to pure Python without it).
 Run every command from the repository root, because later days reuse the Day 3 wrapper in `day03/`.
 
 ```bash
@@ -29,6 +29,7 @@ python day01/tool_call.py
 | 2 | `day02/` | `Agent` class: llm / memory / tools / planner slots, bounded loop, trace | `python day02/agent.py` |
 | 3 | `day03/` | `LLM` wrapper (fake, Ollama, Claude), tokens and cost per call, trajectory | `python day03/agent.py` |
 | 4 | `day04/` | Pre-training, SFT mask, RLHF, GRPO on a toy model; base vs instruct | `python day04/toy_training.py` |
+| 5 | `day05/` | Scaled dot-product attention and a full forward pass by hand | `python day05/tiny_forward.py` |
 
 ## Daily log
 
@@ -158,4 +159,51 @@ but not the habits: it continues text instead of following instructions or stopp
 python day04/toy_training.py
 python day04/base_vs_instruct.py
 # real models:  ollama pull llama3.2:1b   and a base ("-text") tag of the same family
+```
+
+### Day 5: Inside the brain (Transformer + attention by hand)
+
+A decoder-only Transformer has three parts: a **tokenizer**, a **stack of Transformer
+blocks**, and an **LM head**. Each token becomes an **embedding vector** and flows through its
+own track; the number of tracks the model supports is its **context length** (prompt and
+answer share it). Each block runs **self-attention** (pull in context from earlier tokens)
+and a **feed-forward network** (apply patterns learned in training), and keeps the vector
+size the same. Only the **last token's track** reaches the LM head, which scores every token
+in the vocabulary; a decoding strategy (**temperature**) picks one, and after the first pass
+earlier work is cached so each new step only runs the new token's track.
+
+```
+text -> tokenizer -> embeddings -> [ self-attention -> feed-forward ] x N -> LM head -> pick -> next token
+                                     Attention(Q, K, V) = softmax(Q K^T / sqrt(d) + causal mask) V
+```
+
+What I built (`day05/`, runs offline):
+- `attention_pure.py`: scaled dot-product attention on 3 tokens ("Transfer to savings",
+  4-number embeddings) with plain loops; no libraries.
+- `attention_numpy.py`: the same in matrix form, every intermediate matrix printed, and a
+  check that it equals the loop version. Flags `--no-scale` and `--no-mask`. Needs NumPy
+  (`pip install numpy`); without it the script says so and runs the pure-Python version.
+- `tiny_forward.py`: one full forward pass: embeddings, attention, a feed-forward layer
+  (4 -> 8 -> 4 with ReLU), LM head over a 5-token vocabulary, temperature, next token.
+
+| Token     | Embedding    | Attention weights (Transfer, to, savings) |
+|-----------|--------------|-------------------------------------------|
+| Transfer  | [1, 1, 0, 0] | [1.000, 0, 0]                             |
+| to        | [0, 0, 1, 1] | [0.731, 0.269, 0]                         |
+| savings   | [1, 0, 1, 0] | [0.665, 0.090, 0.245]                     |
+
+"savings" pays 66.5% of its attention to "Transfer", so its new vector
+`[0.910, 0.665, 0.335, 0.090]` carries the "money is moving" signal; the tiny model then
+predicts " account" (56.0% at temperature 1, always at temperature 0).
+Without the 1/sqrt(d) scale the same weight jumps to 86.7%: softmax saturates on one token.
+Without the causal mask, "Transfer" would attend to tokens that come after it.
+
+Note: to keep the arithmetic hand-checkable, `Wk` and `Wv` are identity matrices here
+(K = V = embeddings) and all weights are hand-picked; a real model learns every matrix and
+uses thousands of numbers per vector.
+
+```bash
+python day05/attention_pure.py
+python day05/attention_numpy.py              # add --no-scale or --no-mask to compare
+python day05/tiny_forward.py --temperature 1
 ```
