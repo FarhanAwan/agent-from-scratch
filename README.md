@@ -27,6 +27,7 @@ python day01/tool_call.py
 |---|---|---|---|
 | 1 | `day01/` | Tool calling: the LLM writes JSON, my code runs it behind an allow-list | `python day01/tool_call.py` |
 | 2 | `day02/` | `Agent` class: llm / memory / tools / planner slots, bounded loop, trace | `python day02/agent.py` |
+| 3 | `day03/` | `LLM` wrapper (fake, Ollama, Claude), tokens and cost per call, trajectory | `python day03/agent.py` |
 
 ## Daily log
 
@@ -82,4 +83,34 @@ reliability and safety are built.
 
 ```bash
 python day02/agent.py
+```
+
+### Day 3: A real brain (`llm.py`) and a journal (`trajectory.py`)
+
+An LLM reads and writes **tokens** (pieces of words), one token at a time: it generates a
+token, appends it to its input and runs again (autoregressive). Tokens are also the unit of
+context limits, latency and cost, so the agent must see them.
+
+```
+Agent._step -> LLM.generate(messages) -> provider (Ollama / Claude / fake)
+            <- Response(content, reasoning, tool_call, metadata{tokens, cost})
+            -> Trajectory.add(Step)  # thought, action, observation, answer, metadata
+```
+
+What I built (`day03/`, runs offline with a fake LLM if no model is available):
+- `llm.py`: one `LLM` class for three providers. Ollama (local, OpenAI-compatible endpoint,
+  default), Claude API (`claude-sonnet-5-5`, official `anthropic` SDK, optional) and a fake one.
+  Every call returns the same `Response` with prompt/completion tokens and a USD cost estimate.
+  `count_tokens()` checks the input size before sending.
+- `trajectory.py`: `Step` and `Trajectory`, with per-run totals (LLM calls, tokens, cost).
+- `agent.py`: the Day 2 agent with a system prompt that defines tools and the JSON reply
+  format (prompt-driven tool calling), tolerant parsing of ```json fences and plain-text
+  answers, and the trajectory printed after each run.
+
+Key insight: every agent step resends the whole history, so prompt tokens grow with each step.
+Cost and latency of an agent come from its loop, not from a single call.
+
+```bash
+python day03/llm.py      # one call, token count, cost table
+python day03/agent.py    # agent + trajectory (set LLM_PROVIDER=claude to use Claude)
 ```

@@ -52,3 +52,36 @@ list, so a fake LLM today and a local or hosted model tomorrow plug into the sam
 management comes in Ch 4. The reply format (`{"tool"...}` or `{"answer"...}`) is our own
 convention until native tool calling (Ch 5). Malformed model output already ends the run with
 a clear message instead of a crash; Day 3 swaps the fake LLM for a real one through `llm.py`.
+
+## ADR-003 (Day 3): One LLM wrapper, local model by default, tokens and cost on every call
+
+**Context.** The agent needs a real model. A bank client may not allow data to leave its
+network, the model may change after a security review, and every call has a token cost that
+the client will ask about. Debugging a multi-step agent also needs a record of each step.
+
+**Options.**
+1. Call one vendor's SDK directly inside the agent.
+2. Adopt a framework's model abstraction (LangChain, LiteLLM).
+3. Own a small `LLM` class with one method, `generate(messages) -> Response`, and providers
+   behind it: Ollama via the OpenAI-compatible endpoint (local), Claude via the official SDK
+   (hosted), and a fake provider for offline tests.
+
+**Decision.** Option 3. Local Ollama is the default (no data leaves the machine, no per-token
+bill); Claude is opt-in through `LLM_PROVIDER=claude`. Every `Response` carries
+`prompt_tokens`, `completion_tokens` and `cost_usd`, and every call is stored as a `Step` in a
+`Trajectory`. Tool use stays prompt-driven (JSON in the text) so it works on any model; native
+tool calling comes in Ch 5.
+
+**Trade-offs.**
+- Plus: the agent never knows which vendor it uses; switching is one environment variable;
+  cost is visible per step and per run; the fake provider keeps tests free and deterministic.
+- Minus: we maintain the provider adapters (message formats differ: Claude takes the system
+  prompt as a separate field); prompt-driven JSON is less reliable than native tool calling;
+  offline token counts are estimates (about 4 characters per token for English, more tokens
+  for Roman Urdu and code).
+
+**Risks and next steps.** Trajectories hold prompts and answers, which may include customer
+data: mask PII before logs leave the machine and set a retention period. Prompt tokens grow
+every step because the full history is resent; memory management comes in Ch 4. Hosted calls
+need timeouts, retries and a budget limit before production. Prices change; keep them in one
+table (`PRICES`) and recheck before quoting a client.
