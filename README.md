@@ -30,6 +30,7 @@ python day01/tool_call.py
 | 3 | `day03/` | `LLM` wrapper (fake, Ollama, Claude), tokens and cost per call, trajectory | `python day03/agent.py` |
 | 4 | `day04/` | Pre-training, SFT mask, RLHF, GRPO on a toy model; base vs instruct | `python day04/toy_training.py` |
 | 5 | `day05/` | Scaled dot-product attention and a full forward pass by hand | `python day05/tiny_forward.py` |
+| 6 | `day06/` | Streaming, time to first token, KV-cache counts and memory | `python day06/ttft.py` |
 
 ## Daily log
 
@@ -207,3 +208,67 @@ python day05/attention_pure.py
 python day05/attention_numpy.py              # add --no-scale or --no-mask to compare
 python day05/tiny_forward.py --temperature 1
 ```
+
+### Day 6: Streaming, time to first token, and the KV-cache
+
+Self-attention, step by step: every token vector is multiplied by three learned projection
+matrices to get a **query**, a **key** and a **value**. The newest token's query is scored
+against the keys of all tokens so far (`q . k / sqrt(d_k)`, softmax), and the values are
+mixed with those weights. When we generate text one token at a time, the keys and values of
+earlier tokens never change, so recomputing them every step ("vanilla" attention) is wasted
+work. A **KV-cache** stores them; each new step computes q, k and v only for the newest token,
+appends k and v to the cache, and reuses the rest. Queries are not cached: only the newest
+token's query is needed.
+
+That splits every call into two phases, which is exactly what users feel:
+- **prefill**: the whole prompt is processed once (in parallel) and the cache is filled.
+  This decides **time to first token (TTFT)**, and it grows with prompt length.
+- **decode**: one token per step, each step small thanks to the cache. This decides the
+  **inter-token latency (ITL)** and the total time.
+
+What I built (`day06/`, runs offline):
+- `kv_cache_demo.py`: generates 3 tokens after "Transfer to savings" twice, without and
+  with a KV-cache, proves the outputs are identical, counts projections and q.k dot products,
+  scales the counts to a 2,000-token prompt, and estimates the cache's memory.
+- `stream_llm.py`: `StreamingLLM`, the Day 3 wrapper plus `stream(messages)`. Ollama via the
+  OpenAI-compatible endpoint with `"stream": true` (Server-Sent Events, stdlib only), Claude
+  (`claude-sonnet-5-5`) via the official SDK's `messages.stream` with optional prompt caching,
+  and an offline fake server that simulates prefill, a prefix cache and decode.
+- `ttft.py`: streams the same question three times (short prompt, ~3k-token policy prompt,
+  same policy prompt again), prints tokens as they arrive, and writes `results.md`.
+
+| Work for 3 new tokens after a 3-token prompt | No cache | KV-cache |
+|---|---|---|
+| Projections (token x W matrix) | 36 | 15 |
+| Dot products (q . k) | 31 | 15 |
+| Same for a 2,000-token prompt, 500 new tokens (per layer, per head) | 3,374,250 projections | 7,497 projections |
+
+Price of the cache (standard estimate `2 x layers x kv_heads x head_dim x bytes` per token):
+an 8B-class configuration (32 layers, 8 KV heads, head dim 128, 16-bit) needs 128 KiB per
+token, so 312.5 MiB for a 2,500-token conversation and about 3.9 GiB at 32,000 tokens.
+Memory, not compute, is what limits how many conversations one GPU can serve.
+
+Fake-server timings (simulated, same shape as real servers):
+
+| Run | Prompt tokens | Cached | TTFT (s) | Total (s) |
+|---|---|---|---|---|
+| short prompt | 48 | 0 | 0.13 | 2.23 |
+| long prompt (first time) | 3,078 | 0 | 0.89 | 2.98 |
+| long prompt (same prefix again) | 3,078 | 3,053 | 0.13 | 2.22 |
+
+Simulated timings vary by a few milliseconds from run to run; `day06/results.md` holds the latest run.
+
+Lessons for the agent: stream every user-facing answer, log TTFT and total time per call,
+keep the stable part of the prompt (system prompt, tool definitions, policies) first and
+byte-identical so the provider can reuse its cache, and keep prompts short where latency
+matters. With a thinking model, the first *visible* token also waits for the thinking.
+
+```bash
+python day06/kv_cache_demo.py
+python day06/kv_cache_demo.py --prompt 8000 --new 300 --tokens 32000
+python day06/ttft.py                                   # offline fake server
+LLM_PROVIDER=ollama python day06/ttft.py               # local model
+LLM_PROVIDER=claude python day06/ttft.py --cache       # needs `pip install anthropic` + API key
+```
+
+(PowerShell: `$env:LLM_PROVIDER = "ollama"` first, then `python day06/ttft.py`.)

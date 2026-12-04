@@ -113,3 +113,37 @@ models. Base models are called through Ollama's `/api/generate` with `raw=True`
 exact tags in config. When a client asks for fine-tuning, first check whether prompting or
 retrieval (Ch 4) solves the problem, because a fine-tuned model must be re-trained and
 re-validated whenever the base model changes.
+
+## ADR-005 (Day 6): Stream user-facing answers, measure TTFT, and keep a stable prompt prefix
+
+**Context.** Day 6 showed how generation runs: a prefill pass over the whole prompt fills the
+KV-cache and produces the first token, then one cheap decode step per token. Users judge an
+assistant by how fast the first words appear (time to first token, TTFT), not only by the
+total time. Providers (and local servers such as Ollama) can also reuse the cache across calls
+when a new prompt starts with exactly the same tokens as an earlier one (prompt or prefix
+caching), which cuts TTFT and, with paid APIs, the input bill.
+
+**Options.**
+1. Keep `generate()` only: return the whole answer at once.
+2. Add `stream()` next to `generate()`; leave prompt layout to whoever builds the messages.
+3. Add `stream()`, record TTFT, total time and cached tokens for every call, and fix the
+   prompt layout: stable content first (system prompt, tool definitions, policies), changing
+   content last (history, retrieved documents, the user's question).
+
+**Decision.** Option 3. `StreamingLLM.stream(messages)` (`day06/stream_llm.py`) yields text
+pieces and fills `last_usage`; `day06/ttft.py` shows how to time a call. The agent keeps using
+`generate()` for tool-calling steps that the user does not watch, and streams the final answer.
+
+**Trade-offs.**
+- Plus: the user sees progress within a fraction of a second; long prompts with a shared
+  prefix get cheaper and faster; latency becomes measurable per call.
+- Minus: streaming code is more complex (partial output, errors mid-stream, guardrails that
+  must check text before or while it is shown); prompt layout becomes a contract that every
+  change must respect, because one changed byte early in the prefix (a timestamp, a reordered
+  tool list) breaks the cache.
+
+**Risks and next steps.** A guardrail that blocks unsafe output must decide whether to buffer
+(slower first token) or stop mid-stream; for banking, buffer short answers that contain
+account data and stream long explanations. On self-hosted models the KV-cache uses GPU memory
+per conversation, so long contexts limit how many users one GPU can serve; measure this
+before sizing hardware (efficient attention variants are in the deep-dive backlog).
