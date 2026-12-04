@@ -26,6 +26,7 @@ python day01/tool_call.py
 | Day | Folder | What it shows | Main command |
 |---|---|---|---|
 | 1 | `day01/` | Tool calling: the LLM writes JSON, my code runs it behind an allow-list | `python day01/tool_call.py` |
+| 2 | `day02/` | `Agent` class: llm / memory / tools / planner slots, bounded loop, trace | `python day02/agent.py` |
 
 ## Daily log
 
@@ -51,4 +52,34 @@ That boundary is where guardrails live.
 
 ```bash
 python day01/tool_call.py
+```
+
+### Day 2: The Agent skeleton (slots + loop)
+
+Every agent harness (Claude Code, LangGraph, Cursor, ...) shares the same scaffolding:
+an LLM, memory, tools and a planner, driven by a loop. The book starts with an empty
+`TinyAgent` whose slots are all `None` and that only echoes the task back. Day 2 builds the
+same skeleton, plus a real loop.
+
+```
+Agent(llm, tools, planner, memory, max_steps)
+  run(task)          -> (optional) planner makes a plan, then loop: _step() until the
+                        LLM answers or max_steps is hit
+  _step()            -> asks the LLM with the memory, parses its JSON reply
+  _execute_action()  -> allow-listed tool call; errors become observations, never crashes
+```
+
+What I built (`day02/agent.py`, no API key needed):
+- Pluggable slots: `llm`, `memory`, `tools`, `planner` (an empty slot falls back safely:
+  with no LLM the agent just echoes, like the book's skeleton)
+- A bounded loop: a model that never answers is stopped at `max_steps`
+- Day 1's allow-list guardrail inside `_execute_action`: `transfer_money` is blocked and the
+  model sees the block as an observation
+- A rule-based planner and a `trace` of every step (the start of an audit log)
+
+Key insight: the model is swappable; the harness (loop, guardrails, trace) is where
+reliability and safety are built.
+
+```bash
+python day02/agent.py
 ```
