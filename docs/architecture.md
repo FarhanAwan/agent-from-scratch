@@ -85,3 +85,31 @@ data: mask PII before logs leave the machine and set a retention period. Prompt 
 every step because the full history is resent; memory management comes in Ch 4. Hosted calls
 need timeouts, retries and a budget limit before production. Prices change; keep them in one
 table (`PRICES`) and recheck before quoting a client.
+
+## ADR-004 (Day 4): The agent runs on a post-trained (instruct) model; base models only through raw completion
+
+**Context.** Day 4 compared base and instruct models. A base model only learned next-token
+prediction: it continues documents, writes both sides of a conversation and seldom stops. Our
+agent depends on things learned in post-training: following a system prompt, the chat format,
+stopping at the end of an answer and emitting tool calls in a fixed format.
+
+**Options.**
+1. Use whichever model is smallest or cheapest, base or instruct.
+2. Use base models with heavy prompt engineering (few-shot patterns, stop sequences).
+3. Use only instruct/chat models for the agent; reach base models through a separate raw
+   completion path (no chat template) for experiments and as a fine-tuning starting point.
+
+**Decision.** Option 3. `LLM.generate(messages)` stays chat-only and is meant for instruct
+models. Base models are called through Ollama's `/api/generate` with `raw=True`
+(`day04/base_vs_instruct.py`), never from the agent loop.
+
+**Trade-offs.**
+- Plus: the agent gets instruction following, clean stops and the chat format for free; the
+  wrapper stays simple.
+- Minus: we inherit the provider's post-training choices (tone, refusals, verbosity); changing
+  them means prompting, or our own SFT/preference tuning later, which needs curated data.
+
+**Risks and next steps.** Model names for base and instruct variants differ per family; pin
+exact tags in config. When a client asks for fine-tuning, first check whether prompting or
+retrieval (Ch 4) solves the problem, because a fine-tuned model must be re-trained and
+re-validated whenever the base model changes.

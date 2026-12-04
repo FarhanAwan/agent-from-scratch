@@ -15,7 +15,7 @@ Study companion: "An Illustrated Guide to AI Agents" by Maarten Grootendorst and
 ## Quick start
 
 Requirements: Python 3.10 or newer. No packages are required.
-Run every command from the repository root.
+Run every command from the repository root, because later days reuse the Day 3 wrapper in `day03/`.
 
 ```bash
 git clone https://github.com/FarhanAwan/agent-from-scratch.git
@@ -28,6 +28,7 @@ python day01/tool_call.py
 | 1 | `day01/` | Tool calling: the LLM writes JSON, my code runs it behind an allow-list | `python day01/tool_call.py` |
 | 2 | `day02/` | `Agent` class: llm / memory / tools / planner slots, bounded loop, trace | `python day02/agent.py` |
 | 3 | `day03/` | `LLM` wrapper (fake, Ollama, Claude), tokens and cost per call, trajectory | `python day03/agent.py` |
+| 4 | `day04/` | Pre-training, SFT mask, RLHF, GRPO on a toy model; base vs instruct | `python day04/toy_training.py` |
 
 ## Daily log
 
@@ -113,4 +114,48 @@ Cost and latency of an agent come from its loop, not from a single call.
 ```bash
 python day03/llm.py      # one call, token count, cost table
 python day03/agent.py    # agent + trajectory (set LLM_PROVIDER=claude to use Claude)
+```
+
+### Day 4: How the brain was trained (base vs instruct)
+
+An LLM is trained in two phases. **Pre-training** hides the next token of real text and
+teaches the model to predict it, billions of times; the result is a **base model** that
+continues documents. **Post-training** turns it into an assistant: **SFT** (instruction
+tuning) trains on prompt + completion pairs with the loss only on the completion, and
+**reinforcement learning** rewards better answers, from human preferences (RLHF: chosen vs
+rejected) or from automatic verifiers (RLVR, e.g. GRPO with a format reward and an accuracy
+reward, each answer judged against its group).
+
+```
+raw text --pre-training--> BASE model --SFT--> instruct model --RLHF / RLVR--> chat/agent model
+          next-token loss               loss on completion only    rewards: preference / verifier
+```
+
+What I built (`day04/`, runs offline):
+- `toy_training.py`: the three stages on a tiny n-gram "model" in plain Python: next-token
+  loss going down, an SFT loss mask, an RLHF update that pushes away a rejected answer, and
+  GRPO group advantages with the book's 0.3 format + 0.7 accuracy rewards.
+- `base_vs_instruct.py`: the same prompts on a base model (Ollama raw completion, no chat
+  template) and an instruct model (Day 3 `LLM` wrapper); writes `day04/results.md`.
+  Without Ollama it uses clearly marked simulated outputs.
+
+What to expect (typical behaviour; replace with your own `results.md`):
+
+| Behaviour | Base model | Instruct model |
+|---|---|---|
+| "How do I block my debit card?" | Continues the FAQ page with more questions | Answers the question |
+| "Write a SQL query that ..." | Writes more exercise prompts, like a textbook | Writes the query |
+| "Reply in one polite sentence ..." | Writes a whole dialogue, both speakers | One sentence, as asked |
+| Stops by itself | Rarely; runs to the token limit | Yes, emits an end token |
+| Needs prompt engineering | Yes: few-shot `Q:/A:` pattern + stop sequence | Plain instruction is enough |
+| Chat format / system prompt / tools | Not learned | Learned in post-training |
+| Use in an agent | No (fine-tuning starting point, autocomplete) | Yes |
+
+Key insight: an agent's brain must be a post-trained model. A base model has the knowledge
+but not the habits: it continues text instead of following instructions or stopping.
+
+```bash
+python day04/toy_training.py
+python day04/base_vs_instruct.py
+# real models:  ollama pull llama3.2:1b   and a base ("-text") tag of the same family
 ```
