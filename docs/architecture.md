@@ -180,3 +180,39 @@ evaluation set of real (masked) questions, reporting accuracy, p95 latency and c
 wrong answers by route. Thinking text can contain customer data, so it follows the same
 logging and retention rules as the answer. Day 9 adds a verifier (self-consistency, best-of-N),
 which can replace or back up the thinking path for questions with a checkable answer.
+
+## ADR-007 (Day 9): Sample and verify only where a cheap, trustworthy check exists
+
+**Context.** Day 9 tried search against verifiers: N sampled answers per question, then a
+majority vote (self-consistency), a vote weighted by a rule-based process score, or best-of-N
+with an outcome check that plugs the answer back into the facts in plain Python
+(`day09/self_consistency.py`, seeded fake sampler). At N = 5 the vote moved accuracy from 42%
+to 51% but lowered it on the question the model usually gets wrong (21% to 16%); best-of-N
+with the outcome check reached 88%, the ceiling of "at least one sample is right". Five samples
+cost 5x the tokens and money, and 5x the latency unless the calls run in parallel.
+
+**Options.**
+1. One call per question (cheapest; as reliable as the model is).
+2. Self-consistency everywhere (no verifier needed; N times the bill; amplifies systematic errors).
+3. Best-of-N with an LLM judge (works for open-ended answers; the judge adds calls and can be wrong).
+4. Best-of-N with deterministic verifiers where they exist, one call elsewhere.
+
+**Decision.** Option 4. Sampling is turned on per task type, never globally, with N capped
+(start at 3–5) and the calls run in parallel. The verifier is code wherever possible: for SQL,
+execute read-only and test the result (schema, row count, totals that must reconcile); for
+money, recompute from the ledger or check that the parts add up to the total. When code can
+compute the answer outright, the agent calls that tool instead of sampling. If no candidate
+passes, the agent says so and escalates to a person rather than returning the vote winner.
+An LLM judge is used only where no deterministic check exists, and it is evaluated itself.
+
+**Trade-offs.**
+- Plus: large accuracy gains where checking is easier than solving; every chosen answer comes
+  with the check that passed, which is an audit record; no retraining.
+- Minus: N times the tokens and cost; extra latency if calls cannot run in parallel; verifiers
+  are code to write and maintain per task; a check that is too weak lets wrong answers through
+  (the process score alone accepted the "11,000 - 10,000 = 1,000" trap).
+
+**Risks and next steps.** A verifier with false positives is worse than none, because it
+gives wrong answers a stamp of approval: test each verifier on known good and bad answers.
+Log all N candidates, their scores and the pick. Ch 7 (evaluation) and P2 (text-to-SQL) reuse
+the execute-and-check verifier.

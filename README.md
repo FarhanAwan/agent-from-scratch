@@ -34,6 +34,7 @@ python day07/week1_recap.py      # the whole of Week 1 in one file
 | 6 | `day06/` | Streaming, time to first token, KV-cache counts and memory | `python day06/ttft.py` |
 | 7 | `day07/` | Week 1 review: allow-list, loop, tokens, LM head, attention, prefix cache | `python day07/week1_recap.py` |
 | 8 | `day08/` | Test-time compute: direct vs think-first answers; tokens, latency, accuracy | `python day08/think_vs_direct.py` |
+| 9 | `day09/` | Search against verifiers: N samples, majority vote, best-of-N with rule-based checks | `python day09/self_consistency.py` |
 
 ## Week 1 summary (Days 1–7, book chapters 1–2)
 
@@ -400,3 +401,70 @@ Modern models often solve these three directly; add harder multi-step questions 
 `QUESTIONS` if both modes score 3/3. One real local run (Gemma 4 on CPU, 3 questions, 1 run) is in
 `day08/results-ollama.md`: think 3/3 vs direct 2/3 at ~60x the output tokens and ~10x the latency.
 The Claude path was not run.
+
+### Day 9: Sample many, then vote or verify (self-consistency, best-of-N)
+
+The first family of test-time compute is **search against verifiers**: sample several
+reasoning traces and answers (a Chain-of-Thought prompt plus a temperature above zero, so the
+samples differ), score them, and pick one. The scorer is a **reward model** or **verifier**:
+a fine-tuned LLM or a rule-based check such as unit tests. An **outcome reward model (ORM)**
+judges only the final answer; a **process reward model (PRM)** judges the reasoning steps.
+**Self-consistency** needs no verifier at all: it takes the most frequent answer (majority
+vote). **Best-of-N** lets a verifier score every candidate and keeps the best; a weighted
+variant adds up the scores of samples that reach the same answer. None of this retrains the
+model, and N is a dial: more samples, more compute.
+
+What I built (`day09/`, runs offline):
+- `self_consistency.py`: asks each Day 8 question N times with the Day 8 "think step by step"
+  prompt and compares four pickers: the first sample alone, majority vote, a vote weighted by
+  a process score (a rule-based stand-in for a PRM that re-checks every `a op b = c` step in
+  the trace), and best-of-N with an outcome check (the answer is plugged back into the facts
+  of the question in plain Python: the difference between the accounts, a ledger replay, a
+  date count). It reports accuracy as N grows, per question, and the token, cost and latency
+  multipliers, and writes `results.md`. Offline it uses a seeded, scripted fake sampler whose
+  probabilities are invented to show the effect (Q3 easy, Q1 on the edge, Q2 usually wrong).
+- `vote_vs_verifier.py`: five fixed samples for one question, three ways to pick one.
+
+| Picker (fake sampler, 200 trials x 3 questions) | N = 1 | N = 5 | N = 15 |
+|---|---|---|---|
+| single sample | 42% | 42% | 41% |
+| majority vote (self-consistency) | 42% | 51% | 58% |
+| vote weighted by process score | 42% | 53% | 58% |
+| best-of-N, outcome check | 42% | 88% | 99% |
+| at least one sample correct (ceiling) | 42% | 88% | 99% |
+
+Per question at N = 5, the vote helps where the right answer is already the most common one
+(Q3: 69% → 80%, Q1: 36% → 56%) and **hurts** where the model usually falls for the trap
+(Q2: 21% → 16%): voting amplifies whatever the model believes most. The process score only
+catches arithmetic slips; `11,000 - 10,000 = 1,000` is true arithmetic in a wrong setup, so it
+scores 1.0. The outcome check catches both and reaches the ceiling, because a perfect,
+deterministic check can only fail when no sample is right.
+
+The bill (priced as `claude-sonnet-5-5`, tokens estimated, latency simulated): one sample is
+about 103 input + 25 output tokens and $0.46 per 1,000 questions; five samples are 5.0x the
+cost ($2.31), 1.1x the latency when the calls run in parallel and 5.0x when they run one after
+another. The rule-based verifiers cost no tokens; an LLM judge would add calls of its own.
+
+```
+Example (vote_vs_verifier.py), Q1 with samples 1000, 500, 1000, 550, 1000:
+  single 1000 (wrong)   vote 1000 (wrong)   process-weighted 1000 (wrong)   outcome check 500 (right)
+```
+
+Lessons for the agent: sampling multiplies the bill by N, so use it where single answers are
+unreliable **and** a cheap, trustworthy check exists. In a bank that check is usually
+deterministic: run the SQL and test the result, recompute a balance from the ledger, confirm
+that debits equal credits. If code can compute the answer outright, call the tool instead of
+sampling. Design decision: ADR-007 in [docs/architecture.md](docs/architecture.md).
+
+```bash
+python day09/vote_vs_verifier.py
+python day09/self_consistency.py                               # fake sampler: N = 5, 200 trials
+python day09/self_consistency.py --n 15                        # accuracy as N grows
+LLM_PROVIDER=ollama python day09/self_consistency.py           # real model: 1 trial, 15 calls
+LLM_PROVIDER=ollama python day09/self_consistency.py --trials 5 --n 9
+```
+
+(PowerShell: `$env:LLM_PROVIDER = "ollama"` first, then `python day09/self_consistency.py`.)
+Real providers sample at their default temperature (above zero), so the N answers differ.
+One small real local run (Gemma 4 on CPU, N = 3, 1 trial) is in `day09/results-ollama.md`; the
+Claude path was not run.
