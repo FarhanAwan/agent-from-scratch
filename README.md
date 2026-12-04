@@ -11,6 +11,7 @@ Study companion: "An Illustrated Guide to AI Agents" by Maarten Grootendorst and
 (O'Reilly). The code here is my own; page references point to the book.
 
 - Design decisions (ADRs): [docs/architecture.md](docs/architecture.md)
+- Week 1 LinkedIn post (draft): [docs/linkedin-week1.md](docs/linkedin-week1.md)
 
 ## Quick start
 
@@ -20,7 +21,7 @@ Run every command from the repository root, because later days reuse the Day 3 w
 ```bash
 git clone https://github.com/FarhanAwan/agent-from-scratch.git
 cd agent-from-scratch
-python day01/tool_call.py
+python day07/week1_recap.py      # the whole of Week 1 in one file
 ```
 
 | Day | Folder | What it shows | Main command |
@@ -31,6 +32,51 @@ python day01/tool_call.py
 | 4 | `day04/` | Pre-training, SFT mask, RLHF, GRPO on a toy model; base vs instruct | `python day04/toy_training.py` |
 | 5 | `day05/` | Scaled dot-product attention and a full forward pass by hand | `python day05/tiny_forward.py` |
 | 6 | `day06/` | Streaming, time to first token, KV-cache counts and memory | `python day06/ttft.py` |
+| 7 | `day07/` | Week 1 review: allow-list, loop, tokens, LM head, attention, prefix cache | `python day07/week1_recap.py` |
+
+## Week 1 summary (Days 1–7, book chapters 1–2)
+
+What I learned:
+- **An LLM only writes text.** A tool call is JSON the model writes; my code parses it,
+  checks it against an allow-list and runs it. Guardrails belong in code, not in the prompt.
+- **The harness is the product.** Claude Code, LangGraph and Cursor share the same
+  scaffolding: a loop, a prompt, tool execution and memory. The model is a swappable slot;
+  the loop, guardrails and trace are where reliability is built.
+- **Tokens drive cost and latency.** Models read and write tokens, one forward pass per
+  output token. The model is stateless, so every agent step resends the whole history and
+  the prompt grows each step: an agent's bill comes from its loop.
+- **Agents need post-trained models.** Pre-training produces a base model that continues
+  documents; SFT and reinforcement learning (RLHF, RLVR, GRPO) teach it to follow
+  instructions, use a format and stop.
+- **Inside the model:** tokenizer, embeddings, Transformer blocks (self-attention +
+  feed-forward), LM head, decoding. Attention is `softmax(QKᵀ / √d_k) V`.
+- **The KV-cache explains the latency users feel.** Keys and values of earlier tokens are
+  cached (queries are not); prefill sets the time to first token, decode sets the speed after
+  that, and the price of the cache is GPU memory.
+
+Numbers I produced myself:
+
+| Experiment | Result | Script |
+|---|---|---|
+| Attention by hand, "Transfer to savings" | "savings" puts 66.5% of its attention on "Transfer" (86.7% without the 1/√d scale) | `day05/attention_numpy.py` |
+| 3 new tokens after a 3-token prompt | 36 projections without a cache, 15 with one; identical output | `day06/kv_cache_demo.py` |
+| Simulated server, 48 vs 3,078 prompt tokens, then the same prefix again | TTFT 0.13 s → 0.89 s → 0.13 s | `day06/ttft.py` |
+| Fake agent, 2 steps | prompt 40 → 58 tokens (history resent), TTFT lower on step 2 (cached prefix) | `day07/week1_recap.py` |
+
+Design decisions so far ([docs/architecture.md](docs/architecture.md)):
+- ADR-001: tool execution and guardrails live in code (allow-list, validation, logging).
+- ADR-002: one `Agent` class with pluggable slots and a bounded loop.
+- ADR-003: one LLM wrapper, local model by default, tokens and cost on every call.
+- ADR-004: the agent runs on an instruct model; base models only through raw completion.
+- ADR-005: stream user-facing answers, measure TTFT, keep a stable prompt prefix.
+
+Honest limits: all runs above use the offline fake provider. Timings from the fake server are
+simulated (same shape as real servers, not real measurements). (Update after Day 30: one small
+real local run each, Gemma 4 on CPU through Ollama, is saved as `day04/`, `day06/`, `day08/`,
+`day09/` and `day10/results-ollama.md`; the Claude path was never run.)
+
+Next (Week 2): reasoning models and test-time compute, memory, and a second project:
+RAG over bank policy documents (`rag-bank-docs`).
 
 ## Daily log
 
@@ -272,3 +318,30 @@ LLM_PROVIDER=claude python day06/ttft.py --cache       # needs `pip install anth
 ```
 
 (PowerShell: `$env:LLM_PROVIDER = "ollama"` first, then `python day06/ttft.py`.)
+
+### Day 7: Week 1 review (`week1_recap.py`)
+
+No new component; one file that ties the week together and runs in under a second:
+- Day 1: an allow-list of tools (`get_balance`), so an unknown tool becomes a "BLOCKED" observation
+- Day 2: a bounded loop (`max_steps`) that stops on a plain-text answer
+- Day 3: a rough token count per call, showing the prompt growing as history is resent
+- Day 4: a fake model that behaves like an instruct model (tool JSON first, then an answer)
+- Day 5: an LM head softmax with temperature, and attention on "Transfer to savings"
+- Day 6: a prefill-time estimate with a cached prefix
+
+```
+1 LM head, T=1.0: {'{"': 0.879, 'PK': 0.072, 'Sorry': 0.048}
+2 LM head, T=0.2: {'{"': 1.0, 'PK': 0.0, 'Sorry': 0.0}
+3 attention (savings): [0.665, 0.09, 0.245] -> [0.91, 0.665, 0.335, 0.09]
+4 agent run:
+  step 1: prompt 40 tokens, cached 0, TTFT ~0.130 s -> {"tool": "get_balance", "args": {"account_id": "PK-001"}}
+  step 2: prompt 58 tokens, cached 40, TTFT ~0.124 s -> The balance of PK-001 is PKR 25,000.
+  answer: The balance of PK-001 is PKR 25,000.
+```
+
+The second step sends a longer prompt (the history is resent) but reaches its first token
+sooner, because the first 40 tokens are an unchanged prefix the server can reuse.
+
+```bash
+python day07/week1_recap.py
+```
