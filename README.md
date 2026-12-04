@@ -36,6 +36,7 @@ python day07/week1_recap.py      # the whole of Week 1 in one file
 | 8 | `day08/` | Test-time compute: direct vs think-first answers; tokens, latency, accuracy | `python day08/think_vs_direct.py` |
 | 9 | `day09/` | Search against verifiers: N samples, majority vote, best-of-N with rule-based checks | `python day09/self_consistency.py` |
 | 10 | `day10/` | Regular vs reasoning model report (quality, cost, latency); R1-style rewards and GRPO | `python day10/reasoning_report.py` |
+| 11 | `day11/` | Short-term memory: full history vs trimming vs running summary; PII masking, one memory per session | `python day11/memory_demo.py` |
 
 ## Week 1 summary (Days 1–7, book chapters 1–2)
 
@@ -548,3 +549,78 @@ reasoning setups send adaptive thinking at effort low or high; on current Claude
 thinking is on unless you switch it off. Check the Ollama model tag and its thinking support on
 the Ollama library page. One small real local run (Gemma 4 on CPU, 1 trial x 3 questions) is in
 `day10/results-ollama.md`; the Claude path was not run.
+
+### Day 11: Short-term memory (full history, trimming, running summary)
+
+Book chapter 4 opens with the fact that makes memory necessary: an LLM is **stateless**. It
+does not remember the last call; a chat "remembers" only because the application resends the
+history in the prompt every time. The book borrows four memory types from the CoALA paper:
+**working memory** (short-term: the chat history fed back on each call), and three long-term
+kinds: **episodic** (what happened: past actions and their outcomes), **semantic** (facts about
+the world: documents, a database, a codebase) and **procedural** (how to do things: the
+weights, also called parametric memory, and the system prompt). Today is working memory.
+The simplest version is a list of `{"role", "content"}` messages. It works until the history
+outgrows the **context window** (input and output tokens together): the answer gets clipped
+or the call fails, and long prompts are also harder for the model to attend to. Two fixes:
+**trimming** (keep only the last few turns: cheap, but old facts are simply gone) and
+**summarization** (an LLM folds old turns into a running summary: slower growth, an extra call
+per turn, and some detail is lost). A middle way keeps the newest turns word for word and
+summarises the rest. Whatever the prompt keeps, the full raw conversation stays in the
+trajectory.
+
+What I built (`day11/`, runs offline):
+- `memory.py`: `Memory` (full history), `TrimmingMemory` (last N completed turns and/or a token
+  budget), `SummarizationMemory` (running summary as a system message; `keep_last=0` is the
+  book's version, `keep_last=2` keeps the newest turns verbatim; optional `trigger_tokens`),
+  `MemoryAgent` (the Day 3 agent with a memory object in its memory slot: the system prompt is
+  sent first and never stored, tool steps of a turn stay in a scratch list and the trajectory),
+  `SessionStore` (one memory per customer session, deleted when the session ends) and
+  `redact()` (card numbers, CNICs and IBANs are masked before anything is stored).
+- `memory_demo.py`: a six-turn bank chat (double card charge, dispute number, three FAQ
+  questions, then "What was my dispute number, and for which card?") through five set-ups,
+  plus a 30-turn scale test and a two-customer isolation check; writes `results.md`.
+- `memory_mini.py`: the same idea in 46 lines without a model (the page's Banao code).
+
+| Memory (fake model, 6 turns) | Prompt tokens per turn | Turn 6: remembers dispute + card? |
+|---|---|---|
+| Full history | 113 → 173 → 221 → 257 → 306 → 352 | yes |
+| Trim: last 2 turns | 113 → 173 → 221 → 183 → 182 → 190 | **no** |
+| Trim: 160-token memory budget | 113 → 173 → 221 → 183 → 232 → 228 | **no** |
+| Summary every turn (book) | 113 → 135 → 147 → 157 → 166 → 182 (+6 summariser calls) | yes |
+| Summary + last 2 turns | 113 → 173 → 221 → 219 → 232 → 252 (+4 summariser calls) | yes |
+
+| Scale test, 30 turns | Prompt tokens on the last turn | Total prompt tokens | Remembers? | Cost per chat* |
+|---|---|---|---|---|
+| Full history | 1,376 | 22,542 | yes | $0.0528 |
+| Trim: last 2 turns | 190 | 5,398 (24%) | **no** | $0.0186 |
+| Summary every turn (book) | 182 | 5,156 (23%) | yes | $0.0196 |
+| Summary + last 2 turns | 272 | 7,504 (33%) | yes | $0.0242 |
+
+*chat priced as `claude-sonnet-5-5`, summaries as `claude-haiku-5-5`; tokens are estimates
+(about 4 characters per token; 82 of them are the fixed system prompt). The fake model is
+scripted and the summariser is a rule-based fact extractor, so this shows the shape of the
+trade-off, not real summary quality. Full history grows with every turn (the total grows
+roughly with the square of the number of turns); trimming is flat but forgets the dispute;
+the summary stays small and keeps it, at the price of one extra (cheap-model) call per turn
+and the risk that a real summariser drops or distorts a fact.
+
+Lessons for the agent: memory is a design decision, not a list. For a bank chat I keep the
+newest turns verbatim plus a running summary that is told what to keep (names, reference
+numbers, amounts, promises), mask identifiers before storing, hold one memory per customer
+session, delete it when the session ends, and keep the raw turns only in the audit log.
+Facts that must survive across sessions (an open dispute) belong in a system of record that
+the agent can query, not in a chat summary; that is long-term memory, which continues in the
+second project, `rag-bank-docs`, from Day 12. Design decision: ADR-009 in
+[docs/architecture.md](docs/architecture.md).
+
+```bash
+python day11/memory_mini.py
+python day11/memory_demo.py                   # 6-turn story + 30-turn scale test, offline
+python day11/memory_demo.py --turns 60        # longer scale test
+LLM_PROVIDER=ollama python day11/memory_demo.py   # a real model answers and summarises
+```
+
+(PowerShell: `$env:LLM_PROVIDER = "ollama"` first.) With a real model the turn-6 answers and
+the summaries come from the model, so they will differ from run to run; the token pattern stays
+the same. The Ollama and Claude paths were not run on my machine yet (real-model runs are paused
+on the laptop used for this course).

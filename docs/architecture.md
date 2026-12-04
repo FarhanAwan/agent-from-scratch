@@ -258,3 +258,48 @@ it follows the same logging and retention rules as answers and is never shown to
 the explanation of record. Effort settings and thinking behaviour differ by provider and model
 version, so the report is re-run on every upgrade. Week 3 (P2, text-to-SQL) applies this per
 route with a real evaluation set.
+
+## ADR-009 (Day 11): Short-term memory is a bounded, per-session object: recent turns + running summary, masked before storage
+
+**Context.** Day 11 (book chapter 4, p. 187–202): the model is stateless, so the agent's
+memory slot decides what the model "remembers" on every call. Until now the Day 3 agent kept a
+plain list that was rebuilt for each task (no memory between questions) and, inside a task,
+grew with every step. `day11/memory_demo.py` ran one six-turn bank chat and a 30-turn chat
+through five set-ups. Full history reached 1,376 prompt tokens on turn 30 (22,542 in total);
+trimming to the last two turns stayed near 190 tokens but forgot the dispute number from turn
+2; a running summary stayed near 180–270 tokens and kept it, for one extra summariser call per
+turn. Bank chats also carry identifiers (card numbers, CNIC) and must not leak between customers.
+
+**Options.**
+1. Full history (simplest; cost and latency grow every turn; eventually overflows the context
+   window; every identifier the customer typed is resent on every call).
+2. Trimming to the last N turns or a token budget (cheap, predictable; silently forgets).
+3. Summarise everything after every turn (the book's version; smallest prompt; an extra call
+   per turn, and all wording is lossy, including the last answer).
+4. Hybrid: newest N turns verbatim + a running summary of older turns, summarised when the
+   memory passes a token trigger, with a summariser prompt that lists what must be kept.
+
+**Decision.** Option 4 for customer and staff chats (`SummarizationMemory(llm, keep_last=2,
+trigger_tokens=...)`), with option 2 as the fallback when the summariser fails or for very
+short sessions. Rules: the system prompt is sent first on every call and never stored in
+memory (stable prefix, ADR-005); `redact()` masks card numbers, CNICs and IBANs before a
+message is stored or summarised, and the summary is masked again; one memory object per
+(customer, session) in a `SessionStore`, deleted when the session ends; the full raw turns live
+only in the trajectory / audit log under its own retention rule; tool calls and observations of
+a turn stay in that turn's scratch space and the trajectory. The summariser may be a smaller,
+cheaper model than the chat model. Facts that must outlive the session (open disputes,
+complaints) are read from the system of record through tools, not from memory.
+
+**Trade-offs.**
+- Plus: prompt size and cost per turn stay roughly flat; recent wording is exact; important
+  facts survive; identifiers are not resent; one customer can never see another's chat.
+- Minus: one extra model call per summarisation (latency, unless it runs after the reply is
+  sent); a summary can drop or distort a fact; more moving parts to test than a list.
+
+**Risks and next steps.** Summaries are model output: test them with an evaluation set of
+"must keep" facts (reference numbers, amounts, promises) and never treat a summary as the record
+of what the customer said; the audit log is the record. Masking with regular expressions misses
+free-text identifiers (names, addresses), so retention and access control still apply to the
+memory store. A persistent store (Redis or a database table keyed by customer and session,
+with a time-to-live) replaces the in-process dict when the agent runs behind an API. Long-term
+memory (episodic and semantic, retrieval) continues in P1 `rag-bank-docs` from Day 12.
